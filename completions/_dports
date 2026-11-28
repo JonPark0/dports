@@ -28,12 +28,15 @@ main_opts=(
     '(- *)'{-V,--version}'[show version]'
 )
 
-local upd=${words[(I)update]}
-if (( upd > 1 && upd < CURRENT )); then
+local upd=${words[(I)update]} lg=${words[(I)log]}
+if (( lg == 2 && CURRENT == 3 )); then
+    _values 'log action' 'on[record dports update runs]' 'off[stop recording]' \
+        'status[show whether logging is on]' 'show[print the last runs]' 'path[print the log file path]'
+elif (( upd > 1 && upd < CURRENT )); then
     # Complete the subcommand's options as if "update" were the command
     shift $(( upd - 1 )) words
     (( CURRENT -= upd - 1 ))
     _arguments -s $update_opts
 else
-    _arguments -s $main_opts '1::subcommand:((update\:"check images for updates, pull and recreate" engines\:"show the container engines in use"))'
+    _arguments -s $main_opts '1::subcommand:((update\:"check images for updates, pull and recreate" engines\:"show the container engines in use" log\:"record dports update runs in a log file"))'
 fi

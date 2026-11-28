@@ -3,7 +3,7 @@
 # dports - Display Docker container port mappings
 # https://git.palnarium.com/JonPark0/dports
 #
-# Version: 2.6.0
+# Version: 2.7.0
 # License: MIT
 #
 # This file is the whole implementation. The Fish and Zsh front ends
@@ -15,7 +15,7 @@
 #         or run it directly: bash dports.bash [OPTIONS]
 #
 
-DPORTS_VERSION="2.6.0"
+DPORTS_VERSION="2.7.0"
 
 dports() {
     # Colors (disabled if not a terminal)
@@ -43,6 +43,8 @@ dports() {
     local interactive=false
     # Engines (see _dports_engines_resolve); settings may come from config
     local engine_opt="" engines_src="" cfg_engines="" cfg_engines_src="" cfg_refresh="" cfg_timeout=""
+    # Update log (see _dports_log_cmd); empty _dports_log_file = not logging
+    local cfg_log="" cfg_log_src="" cfg_log_bad="" _dports_log_file=""
     local _dports_dk=docker
     local -a engines=() dk_engines=() ic_engines=() engines_failed=()
     local DPORTS_TIMEOUT="${DPORTS_TIMEOUT:-}" DPORTS_REFRESH="${DPORTS_REFRESH:-}"
@@ -57,6 +59,7 @@ USAGE:
     dports -I [-t] [-a] [FILTERS]
     dports update [--check | --yes] [--recreate]
     dports engines
+    dports log [on | off | status | show [N] | path]
 
 SUBCOMMANDS:
     update              Check running containers' images for updates, pull
@@ -64,6 +67,8 @@ SUBCOMMANDS:
                         (see 'dports update --help')
     engines             Show which container engines are installed, detected
                         and in use, and how to choose them
+    log                 Record what 'dports update' does in a log file:
+                        on, off, status, show [N] (last N runs), path
 
 OPTIONS:
     -v, --verbose       Show detailed port mapping (external -> internal)
@@ -304,11 +309,12 @@ EOF
     }
 
     # Read KEY=VALUE settings from /etc/dports.conf, then the user's
-    # ~/.config/dports/config; DPORTS_ENGINES, DPORTS_REFRESH and
-    # DPORTS_TIMEOUT in the environment take precedence.
+    # ~/.config/dports/config; DPORTS_ENGINES, DPORTS_REFRESH,
+    # DPORTS_TIMEOUT and DPORTS_LOG in the environment take precedence.
     _dports_config_load() {
         local f key val line
         cfg_engines="" cfg_engines_src="" cfg_refresh="" cfg_timeout=""
+        cfg_log="" cfg_log_src="" cfg_log_bad=""
         for f in /etc/dports.conf "${XDG_CONFIG_HOME:-$HOME/.config}/dports/config"; do
             [[ -r "$f" ]] || continue
             while IFS= read -r line || [[ -n "$line" ]]; do
@@ -322,12 +328,144 @@ EOF
                     engines)    cfg_engines="$val" cfg_engines_src="$f" ;;
                     refresh)    cfg_refresh="$val" ;;
                     timeout)    cfg_timeout="$val" ;;
+                    log)        _dports_log_setting "$val" "$f" ;;
                 esac
             done < "$f"
         done
         if [[ -n "${DPORTS_ENGINES:-}" ]]; then
             cfg_engines="$DPORTS_ENGINES" cfg_engines_src="DPORTS_ENGINES"
         fi
+        [[ -n "${DPORTS_LOG:-}" ]] && _dports_log_setting "$DPORTS_LOG" DPORTS_LOG
+    }
+
+    # _dports_log_setting VALUE SOURCE: set cfg_log (on/off) from a setting;
+    # a value that is not a yes/no word counts as off and is remembered
+    _dports_log_setting() {
+        cfg_log_src="$2" cfg_log_bad=""
+        case "${1,,}" in
+            on|true|yes|1)  cfg_log=on ;;
+            off|false|no|0) cfg_log=off ;;
+            *)              cfg_log=off cfg_log_bad="$1" ;;
+        esac
+    }
+
+    _dports_log_path() {
+        printf '%s/dports/update.log\n' "${XDG_STATE_HOME:-$HOME/.local/state}"
+    }
+
+    # Is the update log on? (after _dports_config_load)
+    _dports_log_enabled() {
+        [[ "$cfg_log" == on ]]
+    }
+
+    # _dports_log_start ARGS...: open the log for this update run (moving a
+    # log over 1 MB aside) and write the run's first lines. Sets
+    # _dports_log_file; on failure warns once and leaves it empty.
+    _dports_log_start() {
+        local log size
+        log=$(_dports_log_path)
+        if [[ -f "$log" ]]; then
+            size=$(wc -c < "$log" 2>/dev/null)
+            (( ${size:-0} > 1048576 )) && mv -f "$log" "$log.1" 2>/dev/null
+        fi
+        if ! mkdir -p "${log%/*}" 2>/dev/null \
+            || ! printf '=== dports update %s ===\n  version: %s\n  args: %s\n' \
+                "$(date '+%Y-%m-%d %H:%M:%S %z')" "$DPORTS_VERSION" "$*" 2>/dev/null >> "$log"; then
+            echo "Note: cannot write the log $log; continuing without it." >&2
+            return 1
+        fi
+        _dports_log_file="$log"
+    }
+
+    # _dports_log TEXT: append TEXT and a newline in one write (no-op when
+    # the log is off), so records from parallel checks stay whole
+    _dports_log() {
+        [[ -n "$_dports_log_file" ]] || return 0
+        # (stderr first: a failed open must not print the shell's error)
+        printf '%s\n' "$1" 2>/dev/null >> "$_dports_log_file"
+    }
+
+    # _dports_log_text TEXT: TEXT as log lines indented by four spaces
+    _dports_log_text() {
+        [[ -n "$1" ]] && printf '%s\n' "$1" | tr -d '\r' | sed 's/^/    /'
+    }
+
+    _dports_log_end() {
+        [[ -n "$_dports_log_file" ]] || return 0
+        _dports_log "=== end status $1 $(date '+%Y-%m-%d %H:%M:%S %z') ==="
+        _dports_log_file=""
+    }
+
+    # _dports_log_pull IMAGE ENGINE BEFORE AFTER EXIT OUTPUT
+    _dports_log_pull() {
+        [[ -n "$_dports_log_file" ]] || return 0
+        _dports_log "[pull] $1 ($2)
+  before: ${3:-none}
+  after: ${4:-none}
+  exit: $5
+  output (last 20 lines):
+$(_dports_log_text "$(grep . <<<"$6" | tail -n 20)")"
+    }
+
+    # dports log [on | off | status | show [N] | path]
+    _dports_log_cmd() {
+        local log user_cfg size n
+        log=$(_dports_log_path)
+        user_cfg="${XDG_CONFIG_HOME:-$HOME/.config}/dports/config"
+        _dports_config_load
+        case "${1:-status}" in
+            status)
+                printf 'Logging: %s' "${cfg_log:-off}"
+                if [[ -n "$cfg_log_src" ]]; then printf ' (set in %s)\n' "$cfg_log_src"
+                else printf ' (default)\n'; fi
+                [[ -n "$cfg_log_bad" ]] && printf "Note: invalid value '%s' in %s: treated as off\n" \
+                    "$cfg_log_bad" "$cfg_log_src"
+                if [[ -f "$log" ]]; then
+                    size=$(wc -c < "$log" 2>/dev/null)
+                    printf 'Log file: %s (%s KB)\n' "$log" "$(( (${size:-0} + 1023) / 1024 ))"
+                else
+                    printf 'Log file: %s (none yet)\n' "$log"
+                fi
+                printf "Switch with 'dports log on' or 'dports log off'.\n" ;;
+            on|off)
+                mkdir -p "${user_cfg%/*}" || return 1
+                if [[ -f "$user_cfg" ]] && grep -Eq '^[[:space:]]*log[[:space:]]*=' "$user_cfg"; then
+                    awk -v v="$1" '/^[[:space:]]*log[[:space:]]*=/ { if (!done) print "log=" v; done = 1; next } { print }' \
+                        "$user_cfg" > "$user_cfg.tmp" && mv -f "$user_cfg.tmp" "$user_cfg" || return 1
+                else
+                    # (a last line without a newline would run into ours)
+                    [[ -s "$user_cfg" && -n "$(tail -c 1 "$user_cfg")" ]] && printf '\n' >> "$user_cfg"
+                    printf 'log=%s\n' "$1" >> "$user_cfg" || return 1
+                fi
+                if [[ "$1" == on ]]; then
+                    printf "Logging is on: each 'dports update' run is recorded in %s\n" "$log"
+                else
+                    printf 'Logging is off.\n'
+                fi
+                if [[ -n "${DPORTS_LOG:-}" ]]; then
+                    printf 'Note: DPORTS_LOG=%s is set in the environment and takes precedence.\n' "$DPORTS_LOG"
+                fi ;;
+            path)
+                printf '%s\n' "$log" ;;
+            show)
+                n="${2:-1}"
+                if [[ ! "$n" =~ ^[1-9][0-9]*$ ]]; then
+                    echo "Error: 'dports log show' takes a number of runs, not: $n" >&2; return 1
+                fi
+                if [[ ! -s "$log" ]]; then
+                    printf 'No log yet: %s\n' "$log"
+                    [[ "$cfg_log" == on ]] || printf "Logging is off: turn it on with 'dports log on'.\n"
+                    return 0
+                fi
+                awk -v n="$n" '
+                    /^=== dports update / { runs++ }
+                    { line[NR] = $0; run[NR] = runs }
+                    END { for (i = 1; i <= NR; i++) if (run[i] > runs - n) print line[i] }' "$log" ;;
+            *)
+                echo "Error: Unknown log option: $1" >&2
+                echo "Usage: dports log [on | off | status | show [N] | path]" >&2
+                return 1 ;;
+        esac
     }
 
     # Does ENGINE look usable? Only checks that its command is installed and
@@ -631,6 +769,8 @@ EOF
         local image="$1" platform="${2:-linux/amd64}"
         local os arch variant
         IFS=/ read -r os arch variant <<<"$platform"
+        # What was compared, for the update log (globals on purpose)
+        _dl_local_id="" _dl_digests="" _dl_method=none _dl_remote="" _dl_errs=""
 
         if [[ "$image" == *@sha256:* ]]; then
             printf 'pinned\tReferenced by digest, so pulling never changes it\n'; return
@@ -650,6 +790,7 @@ EOF
         done
         # Podman prints image IDs without the "sha256:" prefix
         [[ "$local_id" == sha256:* ]] || local_id="sha256:$local_id"
+        _dl_local_id="$local_id" _dl_digests="${repo_digests# }" _dl_digests="${_dl_digests% }"
         if [[ "$repo_digests" == " " ]]; then
             printf 'local\tNo registry digest: built locally or loaded from a file\n'; return
         fi
@@ -665,7 +806,8 @@ EOF
         if _dk buildx version &>/dev/null; then
             out=$(_dports_registry "${_dports_dk:-docker}" buildx imagetools inspect "$image" 2>&1); rc=$?
             remote_digest=$(awk '$1 == "Digest:" { print $2; exit }' <<<"$out")
-            [[ "$remote_digest" == sha256:* ]] || { errs="$out"; err_rc=$rc; }
+            _dl_method=buildx _dl_remote="$remote_digest"
+            [[ "$remote_digest" == sha256:* ]] || { errs="$out"; err_rc=$rc; _dl_errs="$out"; }
         fi
         if [[ "$remote_digest" == sha256:* ]]; then
             if [[ "$repo_digests" == *" $remote_digest "* ]]; then
@@ -681,7 +823,9 @@ EOF
         local manifest fields=""
         manifest=$(DOCKER_CLI_EXPERIMENTAL=enabled _dports_registry \
             "${_dports_dk:-docker}" manifest inspect -v "$image" 2>&1); rc=$?
+        _dl_method=manifest
         if (( rc != 0 )) || [[ "${manifest:0:1}" != "[" && "${manifest:0:1}" != "{" ]]; then
+            _dl_errs+="${_dl_errs:+$'\n'}$manifest"
             (( rc == 124 )) && err_rc=124
             _dports_registry_error "$image" "$errs"$'\n'"$manifest" "$err_rc"
             return
@@ -719,6 +863,7 @@ for e in (data if kind == "list" else [data]):
 
         local kind plat_digest config_digest
         read -r kind plat_digest config_digest <<<"$fields"
+        _dl_remote="$kind $plat_digest config $config_digest"
         if [[ "$plat_digest" != sha256:* ]]; then
             printf 'unknown\tThe registry has no manifest for %s\n' "$platform"; return
         fi
@@ -747,6 +892,7 @@ for e in (data if kind == "list" else [data]):
         fi
         if command -v skopeo &>/dev/null; then
             out=$(_dports_registry skopeo inspect --format '{{.Digest}}' "docker://$image" 2>&1); rc=$?
+            _dl_method=skopeo _dl_remote="$out"
             if (( rc == 0 )) && [[ "$out" == sha256:* ]]; then
                 if [[ "$repo_digests" == *" $out "* ]]; then
                     printf 'current\tMatches the registry\n'
@@ -755,10 +901,12 @@ for e in (data if kind == "list" else [data]):
                 fi
                 return
             fi
-            errs="$out" err_rc=$rc
+            errs="$out" err_rc=$rc _dl_errs="$out" _dl_remote=""
         fi
         out=$(_dports_registry podman manifest inspect "$image" 2>&1); rc=$?
+        _dl_method=podman-manifest
         if (( rc != 0 )) || [[ "${out:0:1}" != "{" ]]; then
+            _dl_errs+="${_dl_errs:+$'\n'}$out"
             (( rc == 124 )) && err_rc=124
             _dports_registry_error "$image" "$errs"$'\n'"$out" "$err_rc"
             return
@@ -786,6 +934,7 @@ else:
             printf 'unknown\tInstall skopeo, jq or python3 to compare digests\n'; return
         fi
         read -r kind plat cfg <<<"$fields"
+        _dl_remote="$kind $plat config $cfg"
         if [[ "$kind" == list ]]; then
             if [[ "$plat" != sha256:* ]]; then
                 printf 'unknown\tThe registry has no manifest for %s\n' "$platform"
@@ -872,6 +1021,14 @@ else:
                     {
                         _dports_dk="${img_eng[i]}"
                         _dports_check_image_update "${images[i]}" "$platform" > "$dir/$i.tmp" 2>/dev/null
+                        [[ -n "$_dports_log_file" ]] && _dports_log "[check] ${images[i]} (${img_eng[i]})
+  local: ${_dl_local_id:-none}
+  digests: ${_dl_digests:-none}
+  method: ${_dl_method:-none}
+  remote: ${_dl_remote:-none}
+  result: $(sed 's/\t/ - /' "$dir/$i.tmp")${_dl_errs:+
+  registry said:
+$(_dports_log_text "$_dl_errs")}"
                         mv -f "$dir/$i.tmp" "$dir/$i"
                     } &
                 done
@@ -970,30 +1127,88 @@ else:
     }
 
     # _dports_compose_up K: recreate item K (docker/podman compose up -d,
-    # or restart its systemd unit, which recreates the container)
+    # or restart its systemd unit, which recreates the container), then
+    # check that its containers run the image their tag points to now
     _dports_compose_up() {
-        local k="$1" f
+        local k="$1" f dir="" rc=0 out_file=""
+        local -a run=() files=()
         if [[ "${r_kind[k]}" == systemd ]]; then
-            if (( EUID == 0 )); then
-                systemctl restart "${r_unit[k]}" 2>&1
-            else
-                systemctl --user restart "${r_unit[k]}" 2>&1
+            run=(systemctl)
+            (( EUID == 0 )) || run+=(--user)
+            run+=(restart "${r_unit[k]}")
+        else
+            dir="${r_dir[k]}"
+            if [[ ! -d "$dir" ]]; then
+                echo "The Compose project directory is not on this host: $dir"
+                _dports_log "[recreate] ${r_label[k]} (${r_eng[k]})
+  dir: $dir (missing)"
+                return 1
             fi
-            return
+            run=("${r_eng[k]:-docker}" compose -p "${r_proj[k]}")
+            # (podman-compose records the files relative to the project directory)
+            IFS=, read -ra files <<<"${r_files[k]}"
+            for f in "${files[@]}"; do [[ -n "$f" ]] && run+=(-f "$f"); done
+            run+=(up -d --no-deps)
+            # podman-compose does not notice that the tag points to a new image
+            [[ "${r_eng[k]}" == podman ]] && run+=(--force-recreate)
+            run+=("${r_svc[k]}")
         fi
-        local -a args=(compose -p "${r_proj[k]}") files=()
-        if [[ ! -d "${r_dir[k]}" ]]; then
-            echo "The Compose project directory is not on this host: ${r_dir[k]}"
+        # With the log on, keep a copy of the output for it
+        [[ -n "$_dports_log_file" ]] && out_file=$(mktemp 2>/dev/null)
+        if [[ -n "$out_file" ]]; then
+            ( if [[ -n "$dir" ]]; then cd "$dir" || exit 1; fi; command "${run[@]}" ) 2>&1 | tee "$out_file"
+            rc=${PIPESTATUS[0]}
+        else
+            ( if [[ -n "$dir" ]]; then cd "$dir" || exit 1; fi; command "${run[@]}" ) 2>&1 || rc=$?
+        fi
+        local cmd_rc=$rc check=skipped
+        _dl_verify=""
+        if (( rc == 0 )); then
+            if _dports_verify_recreate "$k"; then check=ok; else check=failed rc=1; fi
+        fi
+        if [[ -n "$_dports_log_file" ]]; then
+            _dports_log "[recreate] ${r_label[k]} (${r_eng[k]})
+  dir: ${dir:-none}
+  command: ${run[*]}
+  exit: $cmd_rc
+  output:
+$(_dports_log_text "$(cat "$out_file" 2>/dev/null)")${_dl_verify}
+  check: $check"
+            rm -f "$out_file"
+        fi
+        return "$rc"
+    }
+
+    # _dports_verify_recreate K: do the running containers of item K (found
+    # by their Compose project and service, or their systemd unit, since a
+    # recreate may rename them) run the image their own tag points to now?
+    # Prints why not and returns 1 otherwise. Leaves log lines in _dl_verify.
+    _dports_verify_recreate() {
+        local k="$1" ids name run cimg want ok=0 _dports_dk="${r_eng[$1]:-docker}"
+        local -a filt=()
+        if [[ "${r_kind[k]}" == systemd ]]; then
+            filt=(--filter "label=PODMAN_SYSTEMD_UNIT=${r_unit[k]}")
+        else
+            filt=(--filter "label=com.docker.compose.project=${r_proj[k]}"
+                  --filter "label=com.docker.compose.service=${r_svc[k]}")
+        fi
+        ids=$(_dk ps -q "${filt[@]}" 2>/dev/null)
+        if [[ -z "$ids" ]]; then
+            _dl_verify+=$'\n'"  verify: no running container"
+            echo "No running container of ${r_label[k]} after recreating"
             return 1
         fi
-        # (podman-compose records the files relative to the project directory)
-        IFS=, read -ra files <<<"${r_files[k]}"
-        for f in "${files[@]}"; do [[ -n "$f" ]] && args+=(-f "$f"); done
-        args+=(up -d --no-deps)
-        # podman-compose does not notice that the tag points to a new image
-        [[ "${r_eng[k]}" == podman ]] && args+=(--force-recreate)
-        args+=("${r_svc[k]}")
-        ( cd "${r_dir[k]}" && command "${r_eng[k]:-docker}" "${args[@]}" ) 2>&1
+        # shellcheck disable=SC2086
+        while IFS=$'\t' read -r name run cimg; do
+            [[ -n "$name" ]] || continue
+            name="${name#/}"
+            want=$(_dk image inspect --format '{{.Id}}' "$cimg" 2>/dev/null)
+            _dl_verify+=$'\n'"  verify: $name runs $run (tag ${want:-unknown})"
+            if [[ -n "$want" && "${run#sha256:}" != "${want#sha256:}" ]]; then
+                echo "$name still runs the old image after recreating"; ok=1
+            fi
+        done < <(_dk inspect --format '{{.Name}}{{"\t"}}{{.Image}}{{"\t"}}{{.Config.Image}}' $ids 2>/dev/null)
+        return "$ok"
     }
 
     # Print how to recreate the outdated containers that are left
@@ -1067,9 +1282,12 @@ else:
     # whose wording differs between image stores and Docker versions)
     _dports_pull_one() {
         local i="$1" before after output _dports_dk="${img_eng[$1]}"
+        local rc=0
         before=$(_dk image inspect --format '{{.Id}}' "${images[i]}" 2>/dev/null)
-        if output=$(_dk pull "${images[i]}" 2>&1); then
-            after=$(_dk image inspect --format '{{.Id}}' "${images[i]}" 2>/dev/null)
+        output=$(_dk pull "${images[i]}" 2>&1) || rc=$?
+        after=$(_dk image inspect --format '{{.Id}}' "${images[i]}" 2>/dev/null)
+        _dports_log_pull "${images[i]}" "$_dports_dk" "$before" "$after" "$rc" "$output"
+        if (( rc == 0 )); then
             if [[ "$before" != "$after" ]]; then ps[i]=updated pmsg[i]="Pulled a newer image"
             else ps[i]=unchanged pmsg[i]="Already up to date"; fi
         else
@@ -1368,8 +1586,12 @@ else:
                             (
                                 _dports_dk="${img_eng[pulling]}"
                                 before=$(_dk image inspect --format '{{.Id}}' "${images[pulling]}" 2>/dev/null)
-                                if _dk pull "${images[pulling]}" > "$tui_tmp/pull.log" 2>&1; then
-                                    after=$(_dk image inspect --format '{{.Id}}' "${images[pulling]}" 2>/dev/null)
+                                prc=0
+                                _dk pull "${images[pulling]}" > "$tui_tmp/pull.log" 2>&1 || prc=$?
+                                after=$(_dk image inspect --format '{{.Id}}' "${images[pulling]}" 2>/dev/null)
+                                _dports_log_pull "${images[pulling]}" "$_dports_dk" "$before" "$after" "$prc" \
+                                    "$(cat "$tui_tmp/pull.log" 2>/dev/null)"
+                                if (( prc == 0 )); then
                                     if [[ "$before" != "$after" ]]; then
                                         printf 'updated\tPulled a newer image\n'
                                     else
@@ -1497,7 +1719,16 @@ else:
     }
 
     # Check images, let the user pick, pull the picks, recreate containers.
+    # dports update: the run itself is _dports_update_run; this closes the
+    # update log with the run's exit status
     _dports_update() {
+        local rc=0
+        _dports_update_run "$@" || rc=$?
+        _dports_log_end "$rc"
+        return "$rc"
+    }
+
+    _dports_update_run() {
         local mode=interactive arg auto_recreate=false want_engine=false
         for arg in "$@"; do
             if [[ "$want_engine" == true ]]; then engine_opt="$arg" want_engine=false; continue; fi
@@ -1523,6 +1754,7 @@ else:
 
         _dports_config_load
         [[ -z "$DPORTS_TIMEOUT" && -n "$cfg_timeout" ]] && DPORTS_TIMEOUT="$cfg_timeout"
+        _dports_log_enabled && _dports_log_start "$@"
         _dports_engines_resolve || return 1
         if (( ${#dk_engines[@]} == 0 )); then
             echo "dports update works with Docker and Podman. Incus and LXD instances are not created" >&2
@@ -1562,6 +1794,18 @@ else:
             return 1
         fi
         dk_engines=("${ok_engines[@]}")
+        if [[ -n "$_dports_log_file" ]]; then
+            local vfmt
+            _dports_log "  engines: ${dk_engines[*]}"
+            _dports_log "  platform: $platform"
+            for e in "${dk_engines[@]}"; do
+                _dports_dk=$e vfmt='{{.Server.Version}}'
+                [[ "$e" == podman ]] && vfmt='{{.Client.Version}}'
+                _dports_log "  server: $e $(_dk version --format "$vfmt" 2>/dev/null | head -1)"
+                _dports_log "  compose: $(_dk compose version --short 2>/dev/null | head -1)"
+            done
+            _dports_log "  containers: ${#c_img[@]}"
+        fi
         if [[ ${#c_img[@]} -eq 0 ]]; then
             echo "No running containers found." >&2; return 0
         fi
@@ -2614,6 +2858,11 @@ else:
                 _dports_engines_resolve || return 1
                 _dports_engines_report
                 return 0
+                ;;
+            log)
+                shift
+                _dports_log_cmd "$@"
+                return $?
                 ;;
             -*)
                 echo "Error: Unknown option: $1" >&2

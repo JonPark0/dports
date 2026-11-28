@@ -1,3 +1,13 @@
+dports (2.7.0) stable; urgency=medium
+
+  * new "dports log" subcommand and log setting: record what each
+    "dports update" run checked, pulled and recreated in
+    ~/.local/state/dports/update.log
+  * update: check after recreating that containers run the new image, and
+    report "failed" when they do not
+
+ -- JonPark0 <yeochoony@gmail.com>  Sat, 28 Nov 2026 00:00:00 +0000
+
 dports (2.6.0) stable; urgency=medium
 
   * Podman, Incus and LXD support next to Docker, in one table with an

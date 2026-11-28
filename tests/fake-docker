@@ -5,6 +5,7 @@
 #   FAKE_BUILDX  1 = `docker buildx` is installed (default 1)
 #   FAKE_STATE   directory that records pulls, compose runs, restarts (required)
 #   FAKE_ROOT    where the Compose project directories live (default /srv)
+#   FAKE_COMPOSE_NOOP  1 = `compose up` succeeds but recreates nothing
 
 set -u
 state="${FAKE_STATE:?}"
@@ -82,17 +83,36 @@ find_container() {
     for c in "${containers[@]}"; do
         IFS='|' read -r name image dir svc run proj ports <<<"$c"
         [[ "$name" == "$1" || "id-$name" == "$1" ]] && return 0
+        [[ -n "$proj" && "id-$proj-$svc-1" == "$1" && -e "$state/recreated-$proj-$svc" ]] && { name="$proj-$svc-1"; return 0; }
     done
     return 1
 }
 
 case "${1:-} ${2:-}" in
+    "version --format")
+        echo "27.3.1" ;;
+    "compose version")
+        echo "2.29.7" ;;
     "info --format")
         echo "linux/$arch" ;;
     "info "*)
         echo "fake docker" ;;
     "ps -q")
-        for c in "${containers[@]}"; do echo "id-${c%%|*}"; done ;;
+        # --filter label=com.docker.compose.project=P / ...service=S
+        fproj="" fsvc=""
+        for a in "$@"; do
+            case "$a" in
+                label=com.docker.compose.project=*) fproj="${a##*=}" ;;
+                label=com.docker.compose.service=*) fsvc="${a##*=}" ;;
+            esac
+        done
+        for c in "${containers[@]}"; do
+            IFS='|' read -r name image dir svc run proj ports <<<"$c"
+            [[ -z "$fproj" || "$proj" == "$fproj" ]] && [[ -z "$fsvc" || "$svc" == "$fsvc" ]] || continue
+            # FAKE_COMPOSE_RENAME=1: compose gave recreated containers a new name
+            [[ "${FAKE_COMPOSE_RENAME:-0}" == 1 && -e "$state/recreated-$proj-$svc" ]] && name="$proj-$svc-1"
+            echo "id-$name"
+        done ;;
     "ps -aq")
         : ;;
     "ps --format")
@@ -112,6 +132,8 @@ case "${1:-} ${2:-}" in
                 *project.config_files*)
                     files=""; [[ -n "$proj" ]] && files="$dir/compose.yaml"
                     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$image" "$run" "$proj" "$dir" "$files" "$svc" ;;
+                '{{.Name}}{{"\t"}}{{.Image}}{{"\t"}}{{.Config.Image}}')
+                    printf '%s\t%s\t%s\n' "$name" "$run" "$image" ;;
                 *.State.Status*)
                     printf 'running\t\t2026-11-10T01:02:03.000000000Z\t%s\t%s\t%s\t%s\tdefault=172.18.0.9 \t%s\n' \
                         "$proj" "$svc" "$image" "$run" "$(sed 's/0\.0\.0\.0://g; s/:::\([0-9]*\)/\1/g; s/, / /g' <<<"$ports")" ;;
@@ -173,7 +195,8 @@ JSON
         done
         echo "$PWD|$proj|$svc" >> "$state/compose"
         echo " Container ${proj}-${svc}-1  Recreated"
-        : > "$state/recreated-$proj-$svc" ;;
+        # FAKE_COMPOSE_NOOP=1: succeed without recreating anything
+        [[ "${FAKE_COMPOSE_NOOP:-0}" == 1 ]] || : > "$state/recreated-$proj-$svc" ;;
     "logs --tail")
         for i in 1 2 3; do printf 'line %d from %s \033[31mred\033[0m\n' "$i" "$4"; done ;;
     "restart "*)
