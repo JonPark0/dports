@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.7.0
+
+### New features
+- Update log: `dports log on` records every `dports update` run in `~/.local/state/dports/update.log` (`$XDG_STATE_HOME`): the engines and their versions, each image check (local image, digests, the method and what the registry answered), each pull (image before and after, output) and each recreate (command, output, exit status and the check below). `dports log show [N]` prints the last runs, `dports log off` stops recording, `dports log` shows the state. The setting is `log = on` in `/etc/dports.conf` or `~/.config/dports/config`, or `DPORTS_LOG`. A log over 1 MB is moved to `update.log.1`. With logging off nothing is written or run.
+
+### Bug fixes
+- A recreate that ends without error but leaves a container on the old image (for example when a different Compose tool creates a new container next to it) is now reported as `failed` instead of `recreated`: after recreating, dports checks the image each container runs.
+
 ## v2.6.0
 
 ### New features

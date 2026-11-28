@@ -27,6 +27,7 @@ dports는 홈랩, VPS, 라즈베리 파이처럼 직접 운영하는 서버에�
 - 포트, 컨테이너 이름, 이미지 이름으로 필터; 스크립트용 JSON과 단순 출력
 - `dports -t`: Cloudflare Tunnel 호스트 이름과 그 뒤의 컨테이너
 - `dports update`: 확인, 다운로드, 재생성을 한 화면에서, 또는 `--check` / `--yes --recreate`로 화면 없이
+- `dports log on`: 업데이트마다 확인, 다운로드, 재생성한 내용을 기록해서, 업데이트가 계속 다시 뜨는 이유를 확인
 - `dports -I` (실험적): 포트와 Tunnel 경로를 검색, 상세 정보, 로그, 재시작, 셸과 함께 둘러보기
 
 <p align="center"><img src="docs/images/ports.png" alt="dports -t: 포트 표와 Cloudflare Tunnel 경로" width="88%"></p>
@@ -117,6 +118,7 @@ dports [OPTIONS]
 dports -I [-t] [-a] [FILTERS]
 dports update [--check | --yes] [--recreate]
 dports engines
+dports log [on | off | status | show [N] | path]
 ```
 
 | 옵션 | 설명 |
@@ -242,6 +244,21 @@ dports update --yes --recreate     # ... 그리고 옛 이미지로 도는 Compo
 
 업데이트는 이미지를 받을 때 기록된 digest(`RepoDigests`)를 레지스트리와 비교해서 판단하므로 classic과 containerd 이미지 저장소 모두에서 동작합니다. `docker buildx`가 있으면 그것을 쓰고, 없으면 `docker manifest inspect` 결과를 `jq`나 `python3`로 읽습니다. 레지스트리는 동시에 최대 8개까지, 각각 30초 제한(`DPORTS_TIMEOUT`)으로 조회합니다.
 
+## 업데이트 로그
+
+`dports update`가 같은 업데이트를 계속 띄우거나, 재생성한 컨테이너가 여전히 옛 이미지로 돈다면 업데이트 로그를 켜 두었다가 문제가 생긴 실행을 확인하세요.
+
+```bash
+dports log on          # dports update 실행을 모두 기록
+dports log show        # 마지막 실행 (dports log show 3: 마지막 세 번)
+dports log             # 켜짐 여부, 설정한 곳, 로그 파일과 크기
+dports log off
+```
+
+로그는 `~/.local/state/dports/update.log`(`$XDG_STATE_HOME`)에 쌓입니다. 실행마다 엔진과 버전을, 이미지마다 로컬 이미지 ID와 기록된 digest, 레지스트리에 물어본 방법(buildx, manifest, skopeo)과 답이나 오류를, pull마다 전후 이미지 ID와 출력을, 재생성마다 폴더, 명령, 출력, 종료 코드와 재생성 후 각 컨테이너가 쓰는 이미지를 기록합니다. 1MB를 넘으면 `update.log.1`로 옮깁니다.
+
+설정은 `~/.config/dports/config`나 `/etc/dports.conf`의 `log = on`(또는 `off`)이고, `DPORTS_LOG=on`으로 한 번만 덮어쓸 수 있습니다. 기본값은 꺼짐이며, 꺼져 있을 때는 아무것도 기록하지 않습니다. 로그는 이 호스트에만 남지만 이미지 이름, 프로젝트 경로, 명령 출력이 들어 있습니다. `sudo`로 실행하면 root의 로그를 씁니다.
+
 ## 전체 화면 둘러보기 (실험적)
 
 `dports -I`는 포트 표(`-t`를 붙이면 Tunnel 경로 포함)를 전체 화면으로 보여줍니다. `-a`, `-p`, `-n`, `-i`도 그대로 쓸 수 있습니다.
@@ -284,6 +301,8 @@ dports update --yes --recreate     # ... 그리고 옛 이미지로 도는 Compo
 **`dports update`에 `unknown`이 나옴**: 체크리스트 아래 줄에 이유가 나옵니다. 보통 `docker login <registry>`를 하지 않은 사설 레지스트리, Docker Hub 익명 요청 한도(`docker login`하면 늘어남), 또는 `docker buildx` 없이 containerd 저장소의 멀티 플랫폼 이미지를 확인한 경우입니다.
 
 **표에 엔진이 빠졌거나, 쓰지 않는 엔진이 나옴**: `dports engines`로 무엇이 왜 감지됐는지 확인하고, `~/.config/dports/config`에 `engines = ...`로 직접 고르세요. Incus는 사용자에게 데몬 접근 권한(`incus-admin` 그룹, 또는 사용자별 프로젝트용 `incus-user`)이 필요합니다.
+
+**`dports update`가 같은 업데이트를 계속 띄우거나, 재생성한 컨테이너가 여전히 옛 이미지로 돎**: [업데이트 로그](#업데이트-로그)를 켜고(`dports log on`) 업데이트를 다시 실행한 뒤 `dports log show`를 보세요. 재생성 후에도 옛 이미지로 도는 컨테이너는 이름과 함께 `failed`로 표시됩니다.
 
 **서비스 재생성이 "The Compose project directory is not on this host"로 실패함**: 다른 기기에서 띄웠거나 더 이상 없는 경로에서 띄운 컨테이너입니다(예: 원격 Docker context). 프로젝트가 있는 곳에서 `docker compose up -d`를 실행하세요.
 

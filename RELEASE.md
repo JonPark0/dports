@@ -1,3 +1,13 @@
+## v2.7.0
+
+### Highlights
+- `dports log on` records what each `dports update` run did in `~/.local/state/dports/update.log`: image checks with the digests compared and the registry's answer, pulls with the image before and after, and recreates with the command, its output and exit status. `dports log show` prints the last run. Off by default; with logging off nothing is written.
+- After recreating, dports checks that each container runs the image its tag points to, and reports `failed` when it does not, instead of `recreated`.
+
+### Notes
+- Tag: `v2.7.0`
+- The log stays on the host. It holds image names, Compose paths and command output. Under `sudo`, root's log (`/root/.local/state/dports/`) is used.
+
 ## v2.6.0
 
 ### Highlights

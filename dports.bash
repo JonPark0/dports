@@ -3,7 +3,7 @@
 # dports - Display Docker container port mappings
 # https://git.palnarium.com/JonPark0/dports
 #
-# Version: 2.6.0
+# Version: 2.7.0
 # License: MIT
 #
 # This file is the whole implementation. The Fish and Zsh front ends
@@ -15,7 +15,7 @@
 #         or run it directly: bash dports.bash [OPTIONS]
 #
 
-DPORTS_VERSION="2.6.0"
+DPORTS_VERSION="2.7.0"
 
 dports() {
     # Colors (disabled if not a terminal)

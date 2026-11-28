@@ -27,6 +27,7 @@ How it is built:
 - Filters by port, container name and image name; JSON and plain output for scripts
 - `dports -t`: Cloudflare Tunnel hostnames and the containers behind them
 - `dports update`: check, pull and recreate in one full-screen flow, or `--check` / `--yes --recreate` without it
+- `dports log on`: a log of what each update checked, pulled and recreated, to find out why an update keeps coming back
 - `dports -I` (experimental): browse ports and tunnel routes with search, details, logs, restart and a shell
 
 <p align="center"><img src="docs/images/ports.png" alt="dports -t: port table and Cloudflare Tunnel routes" width="88%"></p>
@@ -117,6 +118,7 @@ dports [OPTIONS]
 dports -I [-t] [-a] [FILTERS]
 dports update [--check | --yes] [--recreate]
 dports engines
+dports log [on | off | status | show [N] | path]
 ```
 
 | Option | Description |
@@ -242,6 +244,21 @@ dports update --yes --recreate     # ... and recreate every outdated Compose ser
 
 Updates are detected by comparing the digest recorded when the image was pulled (`RepoDigests`) with the registry, which works with both the classic and the containerd image store. `docker buildx` is used when available, otherwise `docker manifest inspect` parsed with `jq` or `python3`. At most 8 registries are queried at a time, each with a 30 second limit (`DPORTS_TIMEOUT`).
 
+## Update log
+
+When `dports update` keeps offering the same update, or a container still runs an old image after it was recreated, turn on the update log and look at the run where it happened:
+
+```bash
+dports log on          # record every dports update run
+dports log show        # the last run (dports log show 3: the last three)
+dports log             # on or off, where it was set, the log file and its size
+dports log off
+```
+
+The log is `~/.local/state/dports/update.log` (`$XDG_STATE_HOME`). For each run it records the engines and their versions; for each image the local image ID, its recorded digests, how the registry was asked (buildx, manifest, skopeo) and its answer or error; for each pull the image ID before and after and the output; for each recreate the directory, the command, its output and exit status, and which image every container runs afterwards. A log over 1 MB is moved to `update.log.1`.
+
+The setting is `log = on` (or `off`) in `~/.config/dports/config` or `/etc/dports.conf`; `DPORTS_LOG=on` overrides it for one run. It is off by default, and while it is off nothing is written. The log stays on the host but contains image names, project paths and command output. Under `sudo`, root's log is used.
+
 ## Interactive browser (experimental)
 
 `dports -I` shows the port table (and tunnel routes with `-t`) in a full-screen view. `-a`, `-p`, `-n` and `-i` work as usual.
@@ -284,6 +301,8 @@ The detail lines show the container's state, health, Compose project, all its po
 **`dports update` shows `unknown`**: the line under the checklist gives the reason. Usually a private registry without `docker login <registry>`, the Docker Hub rate limit for anonymous requests (`docker login` raises it), or a multi-platform image on the containerd store without `docker buildx`.
 
 **An engine is missing from the table, or one shows up that you do not use**: `dports engines` shows what was detected and why. Choose explicitly with `engines = ...` in `~/.config/dports/config`. For Incus, your user needs access to the daemon (the `incus-admin` group, or `incus-user` for a per-user project).
+
+**`dports update` offers the same update again, or a recreated container still runs the old image**: turn on the [update log](#update-log) (`dports log on`), run the update again, and read `dports log show`. A recreate that left a container on the old image is reported as `failed` with the container's name.
 
 **Recreating a service fails with "The Compose project directory is not on this host"**: the container was started from another machine or a path that no longer exists (for example through a remote Docker context). Run `docker compose up -d` where the project lives.
 
