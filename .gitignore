@@ -2,3 +2,7 @@
 /build/
 /dist/
 *.deb
+
+# Python bytecode (tests/test_tui.py)
+__pycache__/
+*.pyc
