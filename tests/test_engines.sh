@@ -57,6 +57,12 @@ case "$1 $2" in
             case "$fmt" in
                 *HostIP*)       [[ "$id" == id-stopped ]] && printf ':7070->80/tcp, \tstopped\tdocker.io/library/nginx:1.27\n' ;;
                 *HostIp*)       exit 125 ;;   # podman has no HostIp field
+                '{{.Image}}')   # what a container runs: the new image once recreated
+                    case "$id" in
+                        demo_app_1) if [[ -e "$state/compose" ]]; then img_id docker.io/library/nginx:1.27; else echo nginxOLD; fi ;;
+                        quadlet)    if [[ -e "$state/systemctl" ]]; then img_id docker.io/library/postgres:16; else echo pgOLD; fi ;;
+                        web)        echo nginxOLD ;;
+                    esac ;;
                 *config_files*)
                     case "$id" in
                         id-web)        printf 'web\tdocker.io/library/nginx:1.27\tnginxOLD\t\t\t\t\t\n' ;;
