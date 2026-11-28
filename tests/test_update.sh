@@ -109,6 +109,48 @@ expect "unknown update option is rejected"   "$out" 'Unknown update option: --bo
 out=$(run_bash update --help)
 expect "update has its own help"             "$out" 'Pull every image that has an update'
 
+echo "dports update log"
+logf="$work/st/dports/update.log"
+rm -rf "$work/st"; fresh
+run_bash -C update --check >/dev/null
+[[ ! -e "$work/st/dports" ]] && pass "logging off writes nothing" || fail "logging off writes nothing"
+fresh
+DPORTS_LOG=on run_bash -C update --yes >/dev/null
+log=$(cat "$logf" 2>/dev/null)
+[[ "$(grep -c '^=== dports update ' <<<"$log")" == 1 ]] && pass "a run writes one header" || { fail "a run writes one header"; printf '%s\n' "$log" | sed 's/^/        | /'; }
+ver=$(sed -n 's/^DPORTS_VERSION="\(.*\)"/\1/p' "$root/dports.bash")
+expect "header has the version"              "$log" "^  version: ${ver//./\\.}$"
+expect "header has the arguments"            "$log" '^  args: --yes$'
+expect "header has the engines"              "$log" '^  engines: docker$'
+expect "header has the platform"             "$log" '^  platform: linux/amd64$'
+expect "header has the server version"       "$log" '^  server: docker 27\.3\.1$'
+expect "header has the compose version"      "$log" '^  compose: 2\.29\.7$'
+expect "the run ends with its status"        "$log" '^=== end status 0 '
+[[ "$(grep -c '^\[check\]' <<<"$log")" == 10 && "$(grep -c '^  result:' <<<"$log")" == 10 ]] \
+    && pass "every check is recorded whole" || { fail "every check is recorded whole"; printf '%s\n' "$log" | sed 's/^/        | /'; }
+rec=$(awk '/^\[check\] nginx:latest /{f=1;print;next} /^[[=]/{f=0} f' <<<"$log")
+expect "check records the local image"       "$rec" '^  local: sha256:nginxOLD$'
+expect "check records the method"            "$rec" '^  method: buildx$'
+expect "check records the registry digest"   "$rec" '^  remote: sha256:nginxIDX2$'
+expect "check records the result"            "$rec" '^  result: update'
+rec=$(awk '/^\[check\] registry.example.com\/team\/api:1 /{f=1;print;next} /^[[=]/{f=0} f' <<<"$log")
+expect "check keeps the registry error"      "$rec" '401 Unauthorized'
+rec=$(awk '/^\[pull\] nginx:latest /{f=1;print;next} /^[[=]/{f=0} f' <<<"$log")
+expect "pull records the image before"       "$rec" '^  before: sha256:nginxOLD$'
+expect "pull records the image after"        "$rec" '^  after: sha256:nginxNEW$'
+expect "pull records the exit status"        "$rec" '^  exit: 0$'
+expect "pull records the output"             "$rec" '^    Status: Downloaded newer image for nginx:latest$'
+fresh
+mkdir -p "${logf%/*}"; head -c 1100000 /dev/zero | tr '\0' x > "$logf"
+DPORTS_LOG=on run_bash -C update --check >/dev/null
+[[ "$(wc -c < "$logf.1")" == 1100000 ]] && pass "a log over 1 MB is moved aside" || fail "a log over 1 MB is moved aside"
+[[ "$(head -c 18 "$logf")" == "=== dports update " ]] && pass "the new log starts fresh" || fail "the new log starts fresh"
+rm -rf "$work/st"; : > "$work/st"; fresh
+out=$(XDG_STATE_HOME="$work/st" DPORTS_LOG=on run_bash -C update --check)
+expect "an unwritable log is reported"       "$out" 'cannot write the log'
+expect "the update still runs without it"    "$out" '^nginx:latest +update'
+rm -f "$work/st"
+
 echo "dports log"
 cfg="$work/cfg/dports/config" logf="$work/st/dports/update.log"
 rm -rf "$work/cfg" "$work/st"

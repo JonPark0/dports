@@ -87,6 +87,10 @@ find_container() {
 }
 
 case "${1:-} ${2:-}" in
+    "version --format")
+        echo "27.3.1" ;;
+    "compose version")
+        echo "2.29.7" ;;
     "info --format")
         echo "linux/$arch" ;;
     "info "*)

@@ -358,6 +358,54 @@ EOF
         [[ "$cfg_log" == on ]]
     }
 
+    # _dports_log_start ARGS...: open the log for this update run (moving a
+    # log over 1 MB aside) and write the run's first lines. Sets
+    # _dports_log_file; on failure warns once and leaves it empty.
+    _dports_log_start() {
+        local log size
+        log=$(_dports_log_path)
+        if [[ -f "$log" ]]; then
+            size=$(wc -c < "$log" 2>/dev/null)
+            (( ${size:-0} > 1048576 )) && mv -f "$log" "$log.1" 2>/dev/null
+        fi
+        if ! mkdir -p "${log%/*}" 2>/dev/null \
+            || ! printf '=== dports update %s ===\n  version: %s\n  args: %s\n' \
+                "$(date '+%Y-%m-%d %H:%M:%S %z')" "$DPORTS_VERSION" "$*" >> "$log" 2>/dev/null; then
+            echo "Note: cannot write the log $log; continuing without it." >&2
+            return 1
+        fi
+        _dports_log_file="$log"
+    }
+
+    # _dports_log TEXT: append TEXT and a newline in one write (no-op when
+    # the log is off), so records from parallel checks stay whole
+    _dports_log() {
+        [[ -n "$_dports_log_file" ]] || return 0
+        printf '%s\n' "$1" >> "$_dports_log_file" 2>/dev/null
+    }
+
+    # _dports_log_text TEXT: TEXT as log lines indented by four spaces
+    _dports_log_text() {
+        [[ -n "$1" ]] && printf '%s\n' "$1" | tr -d '\r' | sed 's/^/    /'
+    }
+
+    _dports_log_end() {
+        [[ -n "$_dports_log_file" ]] || return 0
+        _dports_log "=== end status $1 $(date '+%Y-%m-%d %H:%M:%S %z') ==="
+        _dports_log_file=""
+    }
+
+    # _dports_log_pull IMAGE ENGINE BEFORE AFTER EXIT OUTPUT
+    _dports_log_pull() {
+        [[ -n "$_dports_log_file" ]] || return 0
+        _dports_log "[pull] $1 ($2)
+  before: ${3:-none}
+  after: ${4:-none}
+  exit: $5
+  output (last 20 lines):
+$(_dports_log_text "$(grep . <<<"$6" | tail -n 20)")"
+    }
+
     # dports log [on | off | status | show [N] | path]
     _dports_log_cmd() {
         local log user_cfg size n
@@ -718,6 +766,8 @@ EOF
         local image="$1" platform="${2:-linux/amd64}"
         local os arch variant
         IFS=/ read -r os arch variant <<<"$platform"
+        # What was compared, for the update log (globals on purpose)
+        _dl_local_id="" _dl_digests="" _dl_method=none _dl_remote="" _dl_errs=""
 
         if [[ "$image" == *@sha256:* ]]; then
             printf 'pinned\tReferenced by digest, so pulling never changes it\n'; return
@@ -737,6 +787,7 @@ EOF
         done
         # Podman prints image IDs without the "sha256:" prefix
         [[ "$local_id" == sha256:* ]] || local_id="sha256:$local_id"
+        _dl_local_id="$local_id" _dl_digests="${repo_digests# }" _dl_digests="${_dl_digests% }"
         if [[ "$repo_digests" == " " ]]; then
             printf 'local\tNo registry digest: built locally or loaded from a file\n'; return
         fi
@@ -752,7 +803,8 @@ EOF
         if _dk buildx version &>/dev/null; then
             out=$(_dports_registry "${_dports_dk:-docker}" buildx imagetools inspect "$image" 2>&1); rc=$?
             remote_digest=$(awk '$1 == "Digest:" { print $2; exit }' <<<"$out")
-            [[ "$remote_digest" == sha256:* ]] || { errs="$out"; err_rc=$rc; }
+            _dl_method=buildx _dl_remote="$remote_digest"
+            [[ "$remote_digest" == sha256:* ]] || { errs="$out"; err_rc=$rc; _dl_errs="$out"; }
         fi
         if [[ "$remote_digest" == sha256:* ]]; then
             if [[ "$repo_digests" == *" $remote_digest "* ]]; then
@@ -768,7 +820,9 @@ EOF
         local manifest fields=""
         manifest=$(DOCKER_CLI_EXPERIMENTAL=enabled _dports_registry \
             "${_dports_dk:-docker}" manifest inspect -v "$image" 2>&1); rc=$?
+        _dl_method=manifest
         if (( rc != 0 )) || [[ "${manifest:0:1}" != "[" && "${manifest:0:1}" != "{" ]]; then
+            _dl_errs+="${_dl_errs:+$'\n'}$manifest"
             (( rc == 124 )) && err_rc=124
             _dports_registry_error "$image" "$errs"$'\n'"$manifest" "$err_rc"
             return
@@ -806,6 +860,7 @@ for e in (data if kind == "list" else [data]):
 
         local kind plat_digest config_digest
         read -r kind plat_digest config_digest <<<"$fields"
+        _dl_remote="$kind $plat_digest config $config_digest"
         if [[ "$plat_digest" != sha256:* ]]; then
             printf 'unknown\tThe registry has no manifest for %s\n' "$platform"; return
         fi
@@ -834,6 +889,7 @@ for e in (data if kind == "list" else [data]):
         fi
         if command -v skopeo &>/dev/null; then
             out=$(_dports_registry skopeo inspect --format '{{.Digest}}' "docker://$image" 2>&1); rc=$?
+            _dl_method=skopeo _dl_remote="$out"
             if (( rc == 0 )) && [[ "$out" == sha256:* ]]; then
                 if [[ "$repo_digests" == *" $out "* ]]; then
                     printf 'current\tMatches the registry\n'
@@ -842,10 +898,12 @@ for e in (data if kind == "list" else [data]):
                 fi
                 return
             fi
-            errs="$out" err_rc=$rc
+            errs="$out" err_rc=$rc _dl_errs="$out" _dl_remote=""
         fi
         out=$(_dports_registry podman manifest inspect "$image" 2>&1); rc=$?
+        _dl_method=podman-manifest
         if (( rc != 0 )) || [[ "${out:0:1}" != "{" ]]; then
+            _dl_errs+="${_dl_errs:+$'\n'}$out"
             (( rc == 124 )) && err_rc=124
             _dports_registry_error "$image" "$errs"$'\n'"$out" "$err_rc"
             return
@@ -873,6 +931,7 @@ else:
             printf 'unknown\tInstall skopeo, jq or python3 to compare digests\n'; return
         fi
         read -r kind plat cfg <<<"$fields"
+        _dl_remote="$kind $plat config $cfg"
         if [[ "$kind" == list ]]; then
             if [[ "$plat" != sha256:* ]]; then
                 printf 'unknown\tThe registry has no manifest for %s\n' "$platform"
@@ -959,6 +1018,14 @@ else:
                     {
                         _dports_dk="${img_eng[i]}"
                         _dports_check_image_update "${images[i]}" "$platform" > "$dir/$i.tmp" 2>/dev/null
+                        [[ -n "$_dports_log_file" ]] && _dports_log "[check] ${images[i]} (${img_eng[i]})
+  local: ${_dl_local_id:-none}
+  digests: ${_dl_digests:-none}
+  method: ${_dl_method:-none}
+  remote: ${_dl_remote:-none}
+  result: $(sed 's/\t/ - /' "$dir/$i.tmp")${_dl_errs:+
+  registry said:
+$(_dports_log_text "$_dl_errs")}"
                         mv -f "$dir/$i.tmp" "$dir/$i"
                     } &
                 done
@@ -1154,9 +1221,12 @@ else:
     # whose wording differs between image stores and Docker versions)
     _dports_pull_one() {
         local i="$1" before after output _dports_dk="${img_eng[$1]}"
+        local rc=0
         before=$(_dk image inspect --format '{{.Id}}' "${images[i]}" 2>/dev/null)
-        if output=$(_dk pull "${images[i]}" 2>&1); then
-            after=$(_dk image inspect --format '{{.Id}}' "${images[i]}" 2>/dev/null)
+        output=$(_dk pull "${images[i]}" 2>&1) || rc=$?
+        after=$(_dk image inspect --format '{{.Id}}' "${images[i]}" 2>/dev/null)
+        _dports_log_pull "${images[i]}" "$_dports_dk" "$before" "$after" "$rc" "$output"
+        if (( rc == 0 )); then
             if [[ "$before" != "$after" ]]; then ps[i]=updated pmsg[i]="Pulled a newer image"
             else ps[i]=unchanged pmsg[i]="Already up to date"; fi
         else
@@ -1455,8 +1525,12 @@ else:
                             (
                                 _dports_dk="${img_eng[pulling]}"
                                 before=$(_dk image inspect --format '{{.Id}}' "${images[pulling]}" 2>/dev/null)
-                                if _dk pull "${images[pulling]}" > "$tui_tmp/pull.log" 2>&1; then
-                                    after=$(_dk image inspect --format '{{.Id}}' "${images[pulling]}" 2>/dev/null)
+                                prc=0
+                                _dk pull "${images[pulling]}" > "$tui_tmp/pull.log" 2>&1 || prc=$?
+                                after=$(_dk image inspect --format '{{.Id}}' "${images[pulling]}" 2>/dev/null)
+                                _dports_log_pull "${images[pulling]}" "$_dports_dk" "$before" "$after" "$prc" \
+                                    "$(cat "$tui_tmp/pull.log" 2>/dev/null)"
+                                if (( prc == 0 )); then
                                     if [[ "$before" != "$after" ]]; then
                                         printf 'updated\tPulled a newer image\n'
                                     else
@@ -1584,7 +1658,16 @@ else:
     }
 
     # Check images, let the user pick, pull the picks, recreate containers.
+    # dports update: the run itself is _dports_update_run; this closes the
+    # update log with the run's exit status
     _dports_update() {
+        local rc=0
+        _dports_update_run "$@" || rc=$?
+        _dports_log_end "$rc"
+        return "$rc"
+    }
+
+    _dports_update_run() {
         local mode=interactive arg auto_recreate=false want_engine=false
         for arg in "$@"; do
             if [[ "$want_engine" == true ]]; then engine_opt="$arg" want_engine=false; continue; fi
@@ -1610,6 +1693,7 @@ else:
 
         _dports_config_load
         [[ -z "$DPORTS_TIMEOUT" && -n "$cfg_timeout" ]] && DPORTS_TIMEOUT="$cfg_timeout"
+        _dports_log_enabled && _dports_log_start "$@"
         _dports_engines_resolve || return 1
         if (( ${#dk_engines[@]} == 0 )); then
             echo "dports update works with Docker and Podman. Incus and LXD instances are not created" >&2
@@ -1649,6 +1733,18 @@ else:
             return 1
         fi
         dk_engines=("${ok_engines[@]}")
+        if [[ -n "$_dports_log_file" ]]; then
+            local vfmt
+            _dports_log "  engines: ${dk_engines[*]}"
+            _dports_log "  platform: $platform"
+            for e in "${dk_engines[@]}"; do
+                _dports_dk=$e vfmt='{{.Server.Version}}'
+                [[ "$e" == podman ]] && vfmt='{{.Client.Version}}'
+                _dports_log "  server: $e $(_dk version --format "$vfmt" 2>/dev/null | head -1)"
+                _dports_log "  compose: $(_dk compose version --short 2>/dev/null | head -1)"
+            done
+            _dports_log "  containers: ${#c_img[@]}"
+        fi
         if [[ ${#c_img[@]} -eq 0 ]]; then
             echo "No running containers found." >&2; return 0
         fi
