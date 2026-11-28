@@ -12,6 +12,8 @@ mkdir -p "$work/bin"
 ln -s "$here/fake-docker" "$work/bin/docker"
 export PATH="$work/bin:$PATH"
 export DPORTS_ENGINES=docker    # only the fake docker, whatever else is installed
+export XDG_CONFIG_HOME="$work/cfg" XDG_STATE_HOME="$work/st"   # never the real config or log
+unset DPORTS_LOG
 
 fails=0
 pass() { printf '  ok    %s\n' "$1"; }
@@ -106,6 +108,49 @@ out=$(run_bash update --bogus)
 expect "unknown update option is rejected"   "$out" 'Unknown update option: --bogus'
 out=$(run_bash update --help)
 expect "update has its own help"             "$out" 'Pull every image that has an update'
+
+echo "dports log"
+cfg="$work/cfg/dports/config" logf="$work/st/dports/update.log"
+rm -rf "$work/cfg" "$work/st"
+out=$(run_bash log)
+expect "log status is off by default"        "$out" '^Logging: off'
+run_bash log on >/dev/null
+[[ "$(grep -c '^log=on$' "$cfg" 2>/dev/null)" == 1 ]] && pass "log on writes the user config" \
+    || { fail "log on writes the user config"; sed 's/^/        | /' "$cfg" 2>/dev/null; }
+out=$(run_bash log status)
+expect "status names where it was set"      "$out" "^Logging: on \(set in $work/cfg/dports/config\)"
+printf 'engines=docker\nlog = off   # old\n' > "$cfg"
+run_bash log on >/dev/null
+if [[ "$(cat "$cfg")" == $'engines=docker\nlog=on' ]]; then pass "log on replaces an existing line"
+else fail "log on replaces an existing line"; sed 's/^/        | /' "$cfg"; fi
+run_bash log off >/dev/null
+out=$(run_bash log)
+expect "log off switches it off"             "$out" '^Logging: off'
+out=$(DPORTS_LOG=on run_bash log)
+expect "DPORTS_LOG wins over the config"     "$out" '^Logging: on \(set in DPORTS_LOG\)'
+out=$(DPORTS_LOG=on run_bash log off)
+expect "log off warns about DPORTS_LOG"      "$out" 'DPORTS_LOG'
+printf 'log=maybe\n' > "$cfg"
+out=$(run_bash log)
+expect "an invalid value counts as off"      "$out" '^Logging: off'
+expect "an invalid value is named"           "$out" "invalid value 'maybe'"
+out=$(run_bash log path)
+[[ "$out" == "$logf" ]] && pass "log path prints the log file" || { fail "log path prints the log file"; echo "        | $out"; }
+out=$(run_bash log show); rc=$?
+expect "show before any run says so"         "$out" 'No log yet'
+[[ $rc == 0 ]] && pass "show before any run succeeds" || fail "show before any run succeeds"
+mkdir -p "${logf%/*}"
+printf '=== dports update A ===\nrun a\n=== dports update B ===\nrun b\n=== dports update C ===\nrun c\n' > "$logf"
+out=$(run_bash log show)
+expect "show prints the last run"            "$out" '^run c$'
+reject "show prints only the last run"       "$out" '^run b$'
+out=$(run_bash log show 2)
+expect "show 2 prints two runs"              "$out" '^run b$'
+reject "show 2 leaves older runs out"        "$out" '^run a$'
+out=$(run_bash log bogus); rc=$?
+expect "unknown log option is rejected"      "$out" 'Unknown log option: bogus'
+[[ $rc == 1 ]] && pass "unknown log option fails" || fail "unknown log option fails"
+rm -rf "$work/cfg" "$work/st"
 
 if command -v fish >/dev/null 2>&1; then
     echo "dports update (fish delegates to dports.bash)"

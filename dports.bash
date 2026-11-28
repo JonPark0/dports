@@ -43,6 +43,8 @@ dports() {
     local interactive=false
     # Engines (see _dports_engines_resolve); settings may come from config
     local engine_opt="" engines_src="" cfg_engines="" cfg_engines_src="" cfg_refresh="" cfg_timeout=""
+    # Update log (see _dports_log_cmd); empty _dports_log_file = not logging
+    local cfg_log="" cfg_log_src="" cfg_log_bad="" _dports_log_file=""
     local _dports_dk=docker
     local -a engines=() dk_engines=() ic_engines=() engines_failed=()
     local DPORTS_TIMEOUT="${DPORTS_TIMEOUT:-}" DPORTS_REFRESH="${DPORTS_REFRESH:-}"
@@ -57,6 +59,7 @@ USAGE:
     dports -I [-t] [-a] [FILTERS]
     dports update [--check | --yes] [--recreate]
     dports engines
+    dports log [on | off | status | show [N] | path]
 
 SUBCOMMANDS:
     update              Check running containers' images for updates, pull
@@ -64,6 +67,8 @@ SUBCOMMANDS:
                         (see 'dports update --help')
     engines             Show which container engines are installed, detected
                         and in use, and how to choose them
+    log                 Record what 'dports update' does in a log file:
+                        on, off, status, show [N] (last N runs), path
 
 OPTIONS:
     -v, --verbose       Show detailed port mapping (external -> internal)
@@ -304,11 +309,12 @@ EOF
     }
 
     # Read KEY=VALUE settings from /etc/dports.conf, then the user's
-    # ~/.config/dports/config; DPORTS_ENGINES, DPORTS_REFRESH and
-    # DPORTS_TIMEOUT in the environment take precedence.
+    # ~/.config/dports/config; DPORTS_ENGINES, DPORTS_REFRESH,
+    # DPORTS_TIMEOUT and DPORTS_LOG in the environment take precedence.
     _dports_config_load() {
         local f key val line
         cfg_engines="" cfg_engines_src="" cfg_refresh="" cfg_timeout=""
+        cfg_log="" cfg_log_src="" cfg_log_bad=""
         for f in /etc/dports.conf "${XDG_CONFIG_HOME:-$HOME/.config}/dports/config"; do
             [[ -r "$f" ]] || continue
             while IFS= read -r line || [[ -n "$line" ]]; do
@@ -322,12 +328,93 @@ EOF
                     engines)    cfg_engines="$val" cfg_engines_src="$f" ;;
                     refresh)    cfg_refresh="$val" ;;
                     timeout)    cfg_timeout="$val" ;;
+                    log)        _dports_log_setting "$val" "$f" ;;
                 esac
             done < "$f"
         done
         if [[ -n "${DPORTS_ENGINES:-}" ]]; then
             cfg_engines="$DPORTS_ENGINES" cfg_engines_src="DPORTS_ENGINES"
         fi
+        [[ -n "${DPORTS_LOG:-}" ]] && _dports_log_setting "$DPORTS_LOG" DPORTS_LOG
+    }
+
+    # _dports_log_setting VALUE SOURCE: set cfg_log (on/off) from a setting;
+    # a value that is not a yes/no word counts as off and is remembered
+    _dports_log_setting() {
+        cfg_log_src="$2" cfg_log_bad=""
+        case "${1,,}" in
+            on|true|yes|1)  cfg_log=on ;;
+            off|false|no|0) cfg_log=off ;;
+            *)              cfg_log=off cfg_log_bad="$1" ;;
+        esac
+    }
+
+    _dports_log_path() {
+        printf '%s/dports/update.log\n' "${XDG_STATE_HOME:-$HOME/.local/state}"
+    }
+
+    # Is the update log on? (after _dports_config_load)
+    _dports_log_enabled() {
+        [[ "$cfg_log" == on ]]
+    }
+
+    # dports log [on | off | status | show [N] | path]
+    _dports_log_cmd() {
+        local log user_cfg size n
+        log=$(_dports_log_path)
+        user_cfg="${XDG_CONFIG_HOME:-$HOME/.config}/dports/config"
+        _dports_config_load
+        case "${1:-status}" in
+            status)
+                printf 'Logging: %s' "${cfg_log:-off}"
+                if [[ -n "$cfg_log_src" ]]; then printf ' (set in %s)\n' "$cfg_log_src"
+                else printf ' (default)\n'; fi
+                [[ -n "$cfg_log_bad" ]] && printf "Note: invalid value '%s' in %s: treated as off\n" \
+                    "$cfg_log_bad" "$cfg_log_src"
+                if [[ -f "$log" ]]; then
+                    size=$(wc -c < "$log" 2>/dev/null)
+                    printf 'Log file: %s (%s KB)\n' "$log" "$(( (${size:-0} + 1023) / 1024 ))"
+                else
+                    printf 'Log file: %s (none yet)\n' "$log"
+                fi
+                printf "Switch with 'dports log on' or 'dports log off'.\n" ;;
+            on|off)
+                mkdir -p "${user_cfg%/*}" || return 1
+                if [[ -f "$user_cfg" ]] && grep -Eq '^[[:space:]]*log[[:space:]]*=' "$user_cfg"; then
+                    awk -v v="$1" '/^[[:space:]]*log[[:space:]]*=/ { if (!done) print "log=" v; done = 1; next } { print }' \
+                        "$user_cfg" > "$user_cfg.tmp" && mv -f "$user_cfg.tmp" "$user_cfg" || return 1
+                else
+                    printf 'log=%s\n' "$1" >> "$user_cfg" || return 1
+                fi
+                if [[ "$1" == on ]]; then
+                    printf "Logging is on: each 'dports update' run is recorded in %s\n" "$log"
+                else
+                    printf 'Logging is off.\n'
+                fi
+                if [[ -n "${DPORTS_LOG:-}" ]]; then
+                    printf 'Note: DPORTS_LOG=%s is set in the environment and takes precedence.\n' "$DPORTS_LOG"
+                fi ;;
+            path)
+                printf '%s\n' "$log" ;;
+            show)
+                n="${2:-1}"
+                if [[ ! "$n" =~ ^[1-9][0-9]*$ ]]; then
+                    echo "Error: 'dports log show' takes a number of runs, not: $n" >&2; return 1
+                fi
+                if [[ ! -s "$log" ]]; then
+                    printf 'No log yet: %s\n' "$log"
+                    [[ "$cfg_log" == on ]] || printf "Logging is off: turn it on with 'dports log on'.\n"
+                    return 0
+                fi
+                awk -v n="$n" '
+                    /^=== dports update / { runs++ }
+                    { line[NR] = $0; run[NR] = runs }
+                    END { for (i = 1; i <= NR; i++) if (run[i] > runs - n) print line[i] }' "$log" ;;
+            *)
+                echo "Error: Unknown log option: $1" >&2
+                echo "Usage: dports log [on | off | status | show [N] | path]" >&2
+                return 1 ;;
+        esac
     }
 
     # Does ENGINE look usable? Only checks that its command is installed and
@@ -2614,6 +2701,11 @@ else:
                 _dports_engines_resolve || return 1
                 _dports_engines_report
                 return 0
+                ;;
+            log)
+                shift
+                _dports_log_cmd "$@"
+                return $?
                 ;;
             -*)
                 echo "Error: Unknown option: $1" >&2
