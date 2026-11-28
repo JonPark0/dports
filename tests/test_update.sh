@@ -151,6 +151,23 @@ expect "an unwritable log is reported"       "$out" 'cannot write the log'
 expect "the update still runs without it"    "$out" '^nginx:latest +update'
 rm -f "$work/st"
 
+fresh
+out=$(FAKE_COMPOSE_NOOP=1 run_bash -C update --yes --recreate)
+expect "a recreate that changed nothing is failed" "$out" '^  site/proxy +failed$'
+expect "the failure says why"                "$out" 'still runs the old image after recreating'
+reject "it is not reported as recreated"     "$out" '^  site/proxy +recreated$'
+expect "it still gets a recreate hint"       "$out" "^  cd $FAKE_ROOT/site && docker compose up -d proxy web\$"
+fresh; rm -rf "$work/st"
+DPORTS_LOG=on run_bash -C update --yes --recreate >/dev/null
+rec=$(awk '/^\[recreate\] site\/proxy /{f=1;print;next} /^[[=]/{f=0} f' "$work/st/dports/update.log")
+expect "recreate is recorded"                "$rec" '^\[recreate\] site/proxy \(docker\)$'
+expect "recreate records the directory"      "$rec" "^  dir: $FAKE_ROOT/site\$"
+expect "recreate records the command"        "$rec" '^  command: docker compose -p site -f .*compose\.yaml up -d --no-deps proxy$'
+expect "recreate records the exit status"    "$rec" '^  exit: 0$'
+expect "recreate records the output"         "$rec" '^    +Container site-proxy-1  Recreated$'
+expect "recreate records the check"          "$rec" '^  verify: proxy runs sha256:nginxNEW \(tag sha256:nginxNEW\)$'
+rm -rf "$work/st"
+
 echo "dports log"
 cfg="$work/cfg/dports/config" logf="$work/st/dports/update.log"
 rm -rf "$work/cfg" "$work/st"

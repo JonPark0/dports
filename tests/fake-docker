@@ -5,6 +5,7 @@
 #   FAKE_BUILDX  1 = `docker buildx` is installed (default 1)
 #   FAKE_STATE   directory that records pulls, compose runs, restarts (required)
 #   FAKE_ROOT    where the Compose project directories live (default /srv)
+#   FAKE_COMPOSE_NOOP  1 = `compose up` succeeds but recreates nothing
 
 set -u
 state="${FAKE_STATE:?}"
@@ -116,6 +117,8 @@ case "${1:-} ${2:-}" in
                 *project.config_files*)
                     files=""; [[ -n "$proj" ]] && files="$dir/compose.yaml"
                     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$image" "$run" "$proj" "$dir" "$files" "$svc" ;;
+                '{{.Image}}')
+                    echo "$run" ;;
                 *.State.Status*)
                     printf 'running\t\t2026-11-10T01:02:03.000000000Z\t%s\t%s\t%s\t%s\tdefault=172.18.0.9 \t%s\n' \
                         "$proj" "$svc" "$image" "$run" "$(sed 's/0\.0\.0\.0://g; s/:::\([0-9]*\)/\1/g; s/, / /g' <<<"$ports")" ;;
@@ -177,7 +180,8 @@ JSON
         done
         echo "$PWD|$proj|$svc" >> "$state/compose"
         echo " Container ${proj}-${svc}-1  Recreated"
-        : > "$state/recreated-$proj-$svc" ;;
+        # FAKE_COMPOSE_NOOP=1: succeed without recreating anything
+        [[ "${FAKE_COMPOSE_NOOP:-0}" == 1 ]] || : > "$state/recreated-$proj-$svc" ;;
     "logs --tail")
         for i in 1 2 3; do printf 'line %d from %s \033[31mred\033[0m\n' "$i" "$4"; done ;;
     "restart "*)

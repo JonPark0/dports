@@ -1124,30 +1124,73 @@ $(_dports_log_text "$_dl_errs")}"
     }
 
     # _dports_compose_up K: recreate item K (docker/podman compose up -d,
-    # or restart its systemd unit, which recreates the container)
+    # or restart its systemd unit, which recreates the container), then
+    # check that its containers run the image their tag points to now
     _dports_compose_up() {
-        local k="$1" f
+        local k="$1" f dir="" rc=0 out_file=""
+        local -a run=() files=()
         if [[ "${r_kind[k]}" == systemd ]]; then
-            if (( EUID == 0 )); then
-                systemctl restart "${r_unit[k]}" 2>&1
-            else
-                systemctl --user restart "${r_unit[k]}" 2>&1
+            run=(systemctl)
+            (( EUID == 0 )) || run+=(--user)
+            run+=(restart "${r_unit[k]}")
+        else
+            dir="${r_dir[k]}"
+            if [[ ! -d "$dir" ]]; then
+                echo "The Compose project directory is not on this host: $dir"
+                _dports_log "[recreate] ${r_label[k]} (${r_eng[k]})
+  dir: $dir (missing)"
+                return 1
             fi
-            return
+            run=("${r_eng[k]:-docker}" compose -p "${r_proj[k]}")
+            # (podman-compose records the files relative to the project directory)
+            IFS=, read -ra files <<<"${r_files[k]}"
+            for f in "${files[@]}"; do [[ -n "$f" ]] && run+=(-f "$f"); done
+            run+=(up -d --no-deps)
+            # podman-compose does not notice that the tag points to a new image
+            [[ "${r_eng[k]}" == podman ]] && run+=(--force-recreate)
+            run+=("${r_svc[k]}")
         fi
-        local -a args=(compose -p "${r_proj[k]}") files=()
-        if [[ ! -d "${r_dir[k]}" ]]; then
-            echo "The Compose project directory is not on this host: ${r_dir[k]}"
-            return 1
+        # With the log on, keep a copy of the output for it
+        [[ -n "$_dports_log_file" ]] && out_file=$(mktemp 2>/dev/null)
+        if [[ -n "$out_file" ]]; then
+            ( if [[ -n "$dir" ]]; then cd "$dir" || exit 1; fi; command "${run[@]}" ) 2>&1 | tee "$out_file"
+            rc=${PIPESTATUS[0]}
+        else
+            ( if [[ -n "$dir" ]]; then cd "$dir" || exit 1; fi; command "${run[@]}" ) 2>&1 || rc=$?
         fi
-        # (podman-compose records the files relative to the project directory)
-        IFS=, read -ra files <<<"${r_files[k]}"
-        for f in "${files[@]}"; do [[ -n "$f" ]] && args+=(-f "$f"); done
-        args+=(up -d --no-deps)
-        # podman-compose does not notice that the tag points to a new image
-        [[ "${r_eng[k]}" == podman ]] && args+=(--force-recreate)
-        args+=("${r_svc[k]}")
-        ( cd "${r_dir[k]}" && command "${r_eng[k]:-docker}" "${args[@]}" ) 2>&1
+        _dl_verify=""
+        (( rc == 0 )) && { _dports_verify_recreate "$k" || rc=1; }
+        if [[ -n "$_dports_log_file" ]]; then
+            _dports_log "[recreate] ${r_label[k]} (${r_eng[k]})
+  dir: ${dir:-none}
+  command: ${run[*]}
+  exit: $rc
+  output:
+$(_dports_log_text "$(cat "$out_file" 2>/dev/null)")${_dl_verify}"
+            rm -f "$out_file"
+        fi
+        return "$rc"
+    }
+
+    # _dports_verify_recreate K: do the containers of item K run the image
+    # their tag points to now? Prints why not and returns 1 otherwise.
+    # Leaves "  verify: ..." log lines in _dl_verify.
+    _dports_verify_recreate() {
+        local k="$1" want run name ok=0 _dports_dk="${r_eng[$1]:-docker}"
+        local -a names=()
+        want=$(_dk image inspect --format '{{.Id}}' "${r_image[k]}" 2>/dev/null)
+        IFS=, read -ra names <<<"${r_names[k]//, /,}"
+        for name in "${names[@]}"; do
+            [[ -n "$name" ]] || continue
+            run=$(_dk inspect --format '{{.Image}}' "$name" 2>/dev/null | head -1)
+            _dl_verify+=$'\n'"  verify: $name runs ${run:-nothing} (tag ${want:-unknown})"
+            if [[ -z "$run" ]]; then
+                echo "$name was not found after recreating"; ok=1
+            elif [[ -n "$want" && "${run#sha256:}" != "${want#sha256:}" ]]; then
+                echo "$name still runs the old image after recreating"; ok=1
+            fi
+        done
+        return "$ok"
     }
 
     # Print how to recreate the outdated containers that are left
