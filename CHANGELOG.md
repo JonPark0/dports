@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.7.1
+
+### Bug fixes
+- `dports update` kept listing containers as "running an older image than their tag" when only the tag's multi-platform index had changed (another platform or an attestation rebuilt) and the image for this host's platform was the same. On the containerd image store (the default since Docker 29) an image ID is the index digest, so the IDs differed while Compose rightly had nothing to recreate. dports now compares the manifest for this host's platform before calling a container outdated.
+
 ## v2.7.0
 
 ### New features

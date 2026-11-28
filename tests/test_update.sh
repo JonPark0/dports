@@ -41,7 +41,8 @@ expect "matching digest is current"          "$out" '^postgres:16 +current +db$'
 expect "image without registry digest is local" "$out" '^myapp:dev +local +app$'
 expect "digest reference is pinned"          "$out" '^redis@sha256:1+ +pinned +cache$'
 expect "unreachable registry is unknown"     "$out" '^registry.example.com/team/api:1 +unknown +priv$'
-expect "summary counts updates"              "$out" '^10 image\(s\) checked, 1 with updates\.$'
+expect "summary counts updates"              "$out" '^11 image\(s\) checked, 1 with updates\.$'
+reject "a moved index with the same platform image is not outdated" "$out" 'cd .*/pg && docker compose'
 [[ ! -e "$work/state/pulls" ]] && pass "--check pulls nothing" || fail "--check pulls nothing"
 expect "bare name missing on Docker Hub is local (containerd store)" "$out" '^mysite +local +site$'
 expect "rate limit is unknown"               "$out" '^someone/tool:2 +unknown +hub$'
@@ -126,7 +127,7 @@ expect "header has the platform"             "$log" '^  platform: linux/amd64$'
 expect "header has the server version"       "$log" '^  server: docker 27\.3\.1$'
 expect "header has the compose version"      "$log" '^  compose: 2\.29\.7$'
 expect "the run ends with its status"        "$log" '^=== end status 0 '
-[[ "$(grep -c '^\[check\]' <<<"$log")" == 10 && "$(grep -c '^  result:' <<<"$log")" == 10 ]] \
+[[ "$(grep -c '^\[check\]' <<<"$log")" == 11 && "$(grep -c '^  result:' <<<"$log")" == 11 ]] \
     && pass "every check is recorded whole" || { fail "every check is recorded whole"; printf '%s\n' "$log" | sed 's/^/        | /'; }
 rec=$(awk '/^\[check\] nginx:latest /{f=1;print;next} /^[[=]/{f=0} f' <<<"$log")
 expect "check records the local image"       "$rec" '^  local: sha256:nginxOLD$'

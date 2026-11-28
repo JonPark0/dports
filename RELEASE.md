@@ -1,3 +1,12 @@
+## v2.7.1
+
+### Highlights
+- Fixes containers being offered for recreation again and again on the containerd image store (the default since Docker 29): when a tag's multi-platform index changes but the image for this host's platform stays the same, Compose has nothing to recreate, and dports no longer lists them as outdated.
+
+### Notes
+- Tag: `v2.7.1`
+- Uses `docker image inspect --platform` (checked on Docker 29). Where it is not available, and on the classic image store, dports behaves as before.
+
 ## v2.7.0
 
 ### Highlights
