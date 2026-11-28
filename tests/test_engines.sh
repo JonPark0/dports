@@ -44,7 +44,13 @@ case "$1 $2" in
         printf '0.0.0.0:8080->80/tcp\tweb\tdocker.io/library/nginx:1.27\n'
         printf '0.0.0.0:9080->80/tcp\tdemo_app_1\tdocker.io/library/nginx:1.27\n'
         printf '\tquadlet\tdocker.io/library/postgres:16\n' ;;
-    "ps -q") printf 'id-web\nid-demo_app_1\nid-quadlet\n' ;;
+    "ps -q")
+        case "$*" in
+            *com.docker.compose.project=demo*) echo id-demo_app_1 ;;
+            *PODMAN_SYSTEMD_UNIT=quadlet.service*) echo id-quadlet ;;
+            *--filter*) : ;;
+            *) printf 'id-web\nid-demo_app_1\nid-quadlet\n' ;;
+        esac ;;
     "ps -aq")
         [[ "$*" == *status=dead* ]] && { echo "Error: unknown container state: dead: invalid argument" >&2; exit 125; }
         echo id-stopped ;;
@@ -57,11 +63,13 @@ case "$1 $2" in
             case "$fmt" in
                 *HostIP*)       [[ "$id" == id-stopped ]] && printf ':7070->80/tcp, \tstopped\tdocker.io/library/nginx:1.27\n' ;;
                 *HostIp*)       exit 125 ;;   # podman has no HostIp field
-                '{{.Image}}')   # what a container runs: the new image once recreated
+                '{{.Name}}{{"\t"}}{{.Image}}{{"\t"}}{{.Config.Image}}')
+                    # what a container runs: the new image once recreated
                     case "$id" in
-                        demo_app_1) if [[ -e "$state/compose" ]]; then img_id docker.io/library/nginx:1.27; else echo nginxOLD; fi ;;
-                        quadlet)    if [[ -e "$state/systemctl" ]]; then img_id docker.io/library/postgres:16; else echo pgOLD; fi ;;
-                        web)        echo nginxOLD ;;
+                        id-demo_app_1) printf 'demo_app_1\t%s\tdocker.io/library/nginx:1.27\n' \
+                            "$([[ -e "$state/compose" ]] && img_id docker.io/library/nginx:1.27 || echo nginxOLD)" ;;
+                        id-quadlet)    printf 'quadlet\t%s\tdocker.io/library/postgres:16\n' \
+                            "$([[ -e "$state/systemctl" ]] && img_id docker.io/library/postgres:16 || echo pgOLD)" ;;
                     esac ;;
                 *config_files*)
                     case "$id" in

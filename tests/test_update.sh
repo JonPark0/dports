@@ -168,6 +168,21 @@ expect "recreate records the output"         "$rec" '^    +Container site-proxy-
 expect "recreate records the check"          "$rec" '^  verify: proxy runs sha256:nginxNEW \(tag sha256:nginxNEW\)$'
 rm -rf "$work/st"
 
+fresh
+out=$(FAKE_COMPOSE_RENAME=1 run_bash -C update --yes --recreate)
+expect "a container renamed by the recreate is recreated" "$out" '^  site/proxy +recreated$'
+reject "a renamed container is not reported missing" "$out" 'was not found after recreating'
+fresh; rm -rf "$work/st"
+FAKE_COMPOSE_NOOP=1 DPORTS_LOG=on run_bash -C update --yes --recreate >/dev/null
+rec=$(awk '/^\[recreate\] site\/proxy /{f=1;print;next} /^[[=]/{f=0} f' "$work/st/dports/update.log")
+expect "the log keeps compose's own exit status" "$rec" '^  exit: 0$'
+expect "the log says the check failed"       "$rec" '^  check: failed$'
+rm -rf "$work/st"; mkdir -p "$work/st/dports/update.log"; fresh
+out=$(DPORTS_LOG=on run_bash -C update --check)
+expect "an unopenable log is reported once"  "$out" 'cannot write the log'
+reject "the shell's own error is not shown"  "$out" 'Is a directory'
+rm -rf "$work/st"
+
 echo "dports log"
 cfg="$work/cfg/dports/config" logf="$work/st/dports/update.log"
 rm -rf "$work/cfg" "$work/st"
@@ -182,6 +197,11 @@ printf 'engines=docker\nlog = off   # old\n' > "$cfg"
 run_bash log on >/dev/null
 if [[ "$(cat "$cfg")" == $'engines=docker\nlog=on' ]]; then pass "log on replaces an existing line"
 else fail "log on replaces an existing line"; sed 's/^/        | /' "$cfg"; fi
+printf 'engines=docker' > "$cfg"
+run_bash log on >/dev/null
+if [[ "$(cat "$cfg")" == $'engines=docker
+log=on' ]]; then pass "log on keeps a last line without a newline"
+else fail "log on keeps a last line without a newline"; sed 's/^/        | /' "$cfg"; fi
 run_bash log off >/dev/null
 out=$(run_bash log)
 expect "log off switches it off"             "$out" '^Logging: off'

@@ -370,7 +370,7 @@ EOF
         fi
         if ! mkdir -p "${log%/*}" 2>/dev/null \
             || ! printf '=== dports update %s ===\n  version: %s\n  args: %s\n' \
-                "$(date '+%Y-%m-%d %H:%M:%S %z')" "$DPORTS_VERSION" "$*" >> "$log" 2>/dev/null; then
+                "$(date '+%Y-%m-%d %H:%M:%S %z')" "$DPORTS_VERSION" "$*" 2>/dev/null >> "$log"; then
             echo "Note: cannot write the log $log; continuing without it." >&2
             return 1
         fi
@@ -381,7 +381,8 @@ EOF
     # the log is off), so records from parallel checks stay whole
     _dports_log() {
         [[ -n "$_dports_log_file" ]] || return 0
-        printf '%s\n' "$1" >> "$_dports_log_file" 2>/dev/null
+        # (stderr first: a failed open must not print the shell's error)
+        printf '%s\n' "$1" 2>/dev/null >> "$_dports_log_file"
     }
 
     # _dports_log_text TEXT: TEXT as log lines indented by four spaces
@@ -432,6 +433,8 @@ $(_dports_log_text "$(grep . <<<"$6" | tail -n 20)")"
                     awk -v v="$1" '/^[[:space:]]*log[[:space:]]*=/ { if (!done) print "log=" v; done = 1; next } { print }' \
                         "$user_cfg" > "$user_cfg.tmp" && mv -f "$user_cfg.tmp" "$user_cfg" || return 1
                 else
+                    # (a last line without a newline would run into ours)
+                    [[ -s "$user_cfg" && -n "$(tail -c 1 "$user_cfg")" ]] && printf '\n' >> "$user_cfg"
                     printf 'log=%s\n' "$1" >> "$user_cfg" || return 1
                 fi
                 if [[ "$1" == on ]]; then
@@ -1158,38 +1161,53 @@ $(_dports_log_text "$_dl_errs")}"
         else
             ( if [[ -n "$dir" ]]; then cd "$dir" || exit 1; fi; command "${run[@]}" ) 2>&1 || rc=$?
         fi
+        local cmd_rc=$rc check=skipped
         _dl_verify=""
-        (( rc == 0 )) && { _dports_verify_recreate "$k" || rc=1; }
+        if (( rc == 0 )); then
+            if _dports_verify_recreate "$k"; then check=ok; else check=failed rc=1; fi
+        fi
         if [[ -n "$_dports_log_file" ]]; then
             _dports_log "[recreate] ${r_label[k]} (${r_eng[k]})
   dir: ${dir:-none}
   command: ${run[*]}
-  exit: $rc
+  exit: $cmd_rc
   output:
-$(_dports_log_text "$(cat "$out_file" 2>/dev/null)")${_dl_verify}"
+$(_dports_log_text "$(cat "$out_file" 2>/dev/null)")${_dl_verify}
+  check: $check"
             rm -f "$out_file"
         fi
         return "$rc"
     }
 
-    # _dports_verify_recreate K: do the containers of item K run the image
-    # their tag points to now? Prints why not and returns 1 otherwise.
-    # Leaves "  verify: ..." log lines in _dl_verify.
+    # _dports_verify_recreate K: do the running containers of item K (found
+    # by their Compose project and service, or their systemd unit, since a
+    # recreate may rename them) run the image their own tag points to now?
+    # Prints why not and returns 1 otherwise. Leaves log lines in _dl_verify.
     _dports_verify_recreate() {
-        local k="$1" want run name ok=0 _dports_dk="${r_eng[$1]:-docker}"
-        local -a names=()
-        want=$(_dk image inspect --format '{{.Id}}' "${r_image[k]}" 2>/dev/null)
-        IFS=, read -ra names <<<"${r_names[k]//, /,}"
-        for name in "${names[@]}"; do
+        local k="$1" ids name run cimg want ok=0 _dports_dk="${r_eng[$1]:-docker}"
+        local -a filt=()
+        if [[ "${r_kind[k]}" == systemd ]]; then
+            filt=(--filter "label=PODMAN_SYSTEMD_UNIT=${r_unit[k]}")
+        else
+            filt=(--filter "label=com.docker.compose.project=${r_proj[k]}"
+                  --filter "label=com.docker.compose.service=${r_svc[k]}")
+        fi
+        ids=$(_dk ps -q "${filt[@]}" 2>/dev/null)
+        if [[ -z "$ids" ]]; then
+            _dl_verify+=$'\n'"  verify: no running container"
+            echo "No running container of ${r_label[k]} after recreating"
+            return 1
+        fi
+        # shellcheck disable=SC2086
+        while IFS=$'\t' read -r name run cimg; do
             [[ -n "$name" ]] || continue
-            run=$(_dk inspect --format '{{.Image}}' "$name" 2>/dev/null | head -1)
-            _dl_verify+=$'\n'"  verify: $name runs ${run:-nothing} (tag ${want:-unknown})"
-            if [[ -z "$run" ]]; then
-                echo "$name was not found after recreating"; ok=1
-            elif [[ -n "$want" && "${run#sha256:}" != "${want#sha256:}" ]]; then
+            name="${name#/}"
+            want=$(_dk image inspect --format '{{.Id}}' "$cimg" 2>/dev/null)
+            _dl_verify+=$'\n'"  verify: $name runs $run (tag ${want:-unknown})"
+            if [[ -n "$want" && "${run#sha256:}" != "${want#sha256:}" ]]; then
                 echo "$name still runs the old image after recreating"; ok=1
             fi
-        done
+        done < <(_dk inspect --format '{{.Name}}{{"\t"}}{{.Image}}{{"\t"}}{{.Config.Image}}' $ids 2>/dev/null)
         return "$ok"
     }
 
