@@ -31,6 +31,8 @@ containers=(
     "palnarium-db-1|shared:1||||"
     "nphani-database|shared:1||||"
     "umami-db|shared:1||||"
+    # containerd store: the index of the tag moved on, the linux/amd64 image did not
+    "pgidx|postgres:18-alpine|$root/pg|db|sha256:pg18IDXold|pg|"
 )
 
 # Local image ID and RepoDigests; a pull moves nginx to its new ID
@@ -43,6 +45,7 @@ image_info() {
                 echo "sha256:nginxOLD nginx@sha256:nginxIDX1"
             fi ;;
         postgres:16)    echo "sha256:pgID postgres@sha256:pgIDX" ;;
+        postgres:18-alpine) echo "sha256:pg18IDXnew postgres@sha256:pg18IDXnew" ;;
         shared:1)       echo "sha256:sharedID shared@sha256:sharedIDX" ;;
         myapp:dev)      echo "sha256:appID" ;;
         redis@sha256:*) echo "sha256:redisID redis@sha256:1111111111111111111111111111111111111111111111111111111111111111" ;;
@@ -61,6 +64,7 @@ remote_index() {
     case "$1" in
         nginx:latest) echo "sha256:nginxIDX2" ;;
         postgres:16)  echo "sha256:pgIDX" ;;
+        postgres:18-alpine) echo "sha256:pg18IDXnew" ;;
         shared:1)     echo "sha256:sharedIDX" ;;
         multi:latest) echo "sha256:multiIDX" ;;
         *) return 1 ;;
@@ -143,10 +147,19 @@ case "${1:-} ${2:-}" in
         done ;;
     "image inspect")
         shift 2
-        fmt="" ref=""
+        fmt="" ref="" plat=""
         while (( $# )); do
-            case "$1" in --format) fmt="$2"; shift 2 ;; *) ref="$1"; shift ;; esac
+            case "$1" in --format) fmt="$2"; shift 2 ;; --platform) plat="$2"; shift 2 ;; *) ref="$1"; shift ;; esac
         done
+        # containerd store: the platform's own manifest (classic store: no descriptor)
+        if [[ "$fmt" == '{{.Descriptor.Digest}}' ]]; then
+            [[ -n "$plat" ]] || exit 1
+            case "$ref" in
+                postgres:18-alpine|sha256:pg18IDXnew|sha256:pg18IDXold) echo "sha256:pg18AMD" ;;
+                *) echo "<no value>" ;;
+            esac
+            exit 0
+        fi
         info=$(image_info "$ref") || exit 1
         if [[ "$fmt" == '{{.Id}}' ]]; then echo "${info%% *}"; else echo "$info"; fi ;;
     "buildx version")

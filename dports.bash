@@ -3,7 +3,7 @@
 # dports - Display Docker container port mappings
 # https://git.palnarium.com/JonPark0/dports
 #
-# Version: 2.7.0
+# Version: 2.7.1
 # License: MIT
 #
 # This file is the whole implementation. The Fish and Zsh front ends
@@ -15,7 +15,7 @@
 #         or run it directly: bash dports.bash [OPTIONS]
 #
 
-DPORTS_VERSION="2.7.0"
+DPORTS_VERSION="2.7.1"
 
 dports() {
     # Colors (disabled if not a terminal)
@@ -1089,6 +1089,7 @@ $(_dports_log_text "$_dl_errs")}"
                     cur_id[$e|$cimg]=$(_dk image inspect --format '{{.Id}}' "$cimg" 2>/dev/null)
                 fi
                 [[ -n "${cur_id[$e|$cimg]}" && "${cur_id[$e|$cimg]}" != "$run" ]] || continue
+                _dports_same_platform_image "$cimg" "$run" && continue
                 # Compose labels win: podman-compose also sets PODMAN_SYSTEMD_UNIT
                 if [[ -n "$proj" && -n "$dir" && -n "$svc" ]]; then
                     key="$e|$proj|$dir|$svc"
@@ -1113,6 +1114,20 @@ $(_dports_log_text "$_dl_errs")}"
                 esac
             done
         done
+    }
+
+    # _dports_same_platform_image REF ID: on the containerd image store an
+    # image ID is the digest of the multi-platform index, which changes when
+    # any platform (or an attestation) is rebuilt. Do REF and image ID hold
+    # the same manifest for this host's platform? Only asked after the IDs
+    # differ; older Docker, the classic store and Podman have no answer.
+    _dports_same_platform_image() {
+        local a b
+        [[ -n "${platform:-}" && "$_dports_dk" != podman ]] || return 1
+        a=$(_dk image inspect --platform "$platform" --format '{{.Descriptor.Digest}}' "$1" 2>/dev/null)
+        [[ "$a" == sha256:* ]] || return 1
+        b=$(_dk image inspect --platform "$platform" --format '{{.Descriptor.Digest}}' "$2" 2>/dev/null)
+        [[ "$a" == "$b" ]]
     }
 
     # The command that recreates item K, as shown to the user
